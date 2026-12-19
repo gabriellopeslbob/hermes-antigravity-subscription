@@ -83,6 +83,22 @@ class CustomAgentArgsTests(unittest.TestCase):
             with patch.dict(os.environ, {"ANTIGRAVITY_ENABLE_CUSTOM_AGENT": value}):
                 self.assertEqual(custom_agent_args("agy", self.home), [], value)
 
+    def test_unified_session_marker_is_available_before_version_probe(self):
+        with tempfile.TemporaryDirectory() as real_home:
+            source = Path(real_home) / ".gemini" / "antigravity-unified-session"
+            source.parent.mkdir()
+            source.touch()
+
+            def probe(command, env):
+                marker = Path(env["HOME"]) / ".gemini" / source.name
+                self.assertTrue(marker.is_file())
+                return MIN_AGY_VERSION
+
+            with patch("process.Path.home", return_value=Path(real_home)), \
+                    patch.dict(os.environ, {"ANTIGRAVITY_CONFIG_DIR": ""}), \
+                    patch("custom_agent.agy_version", side_effect=probe):
+                self.assertEqual(custom_agent_args("agy", self.home), ["--agent", AGENT_NAME])
+
     def test_truthy_opt_in_values_enable_the_custom_agent(self):
         for value in ("1", "true", "YES", " on "):
             with patch.dict(os.environ, {"ANTIGRAVITY_ENABLE_CUSTOM_AGENT": value}):

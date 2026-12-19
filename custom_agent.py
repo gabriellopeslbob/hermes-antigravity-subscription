@@ -151,9 +151,11 @@ def custom_agent_args(command: str, isolated_home: Path | str) -> list[str]:
     if _rejected or _opted_out() or not _opted_in():
         return []
     try:
-        from .process import build_child_env
+        from .process import _link_unified_session_marker, build_child_env
     except ImportError:
-        from process import build_child_env
+        from process import _link_unified_session_marker, build_child_env
+    # A one-shot can probe the version before the normal pre-spawn token sync.
+    _link_unified_session_marker(Path(isolated_home))
     version = agy_version(command, env=build_child_env(isolated_home))
     if version is None or version < MIN_AGY_VERSION:
         logger.debug(

@@ -251,6 +251,27 @@ class AntigravityPluginTests(unittest.TestCase):
                     # Runs on every auth check: must not flash a console from a GUI-hosted Hermes.
                     self.assertEqual(call.get("creationflags"), 0x08000000)
 
+    def test_cmdkey_ignores_localized_header_echoing_target(self):
+        from process import _cmdkey_lists_target
+
+        target = b"gemini:antigravity-unified"
+        header = b"Credenciais atualmente armazenadas para Gemini:Antigravity-Unified: \r\r\n"
+        self.assertFalse(_cmdkey_lists_target(header + b"\r\r\n* NENHUM *\r\r\n", target))
+        self.assertTrue(_cmdkey_lists_target(header + b"    Destino: Gemini:Antigravity-Unified\r\n", target))
+        self.assertFalse(_cmdkey_lists_target(header + b"    Destino: Gemini:Antigravity-Unified-other\r\n", target))
+
+    def test_auth_check_windows_unified_credential_manager_target(self):
+        with tempfile.TemporaryDirectory() as home, contextlib.ExitStack() as stack:
+            for ctx in self._windows_without_token_file(home):
+                stack.enter_context(ctx)
+            listed = SimpleNamespace(stdout=b"Target: LegacyGeneric:target=gemini:antigravity-unified\r\n", returncode=0)
+            with patch("process.subprocess.run", return_value=listed) as run:
+                self.assertTrue(is_authenticated())
+                run.assert_called_once_with(
+                    ["cmdkey", "/list:gemini:antigravity-unified"],
+                    capture_output=True, timeout=3, check=False, creationflags=0x08000000,
+                )
+
     def test_auth_check_explicit_dir_wins_over_windows_credential(self):
         # ANTIGRAVITY_CONFIG_DIR is an override: an empty explicit dir stays
         # unauthenticated even when the Credential Manager has an entry.
@@ -2512,7 +2533,7 @@ class AntigravityPluginTests(unittest.TestCase):
         client.close()
 
     def test_token_linking_fallback_chain(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch("process.Path.home", return_value=Path(tmp) / "no-home"):
             tmp_path = Path(tmp)
             token_src = tmp_path / "src_token"
             token_src.write_text("token-content-123456", encoding="utf-8")

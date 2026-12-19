@@ -32,6 +32,9 @@ AGY_MARKER_BASE_URL = "agy://local"
 # users are unaffected: the new file simply does not exist and the scan
 # falls through to the legacy name.
 _TOKEN_FILENAMES = ("jetski-standalone-oauth-token", "antigravity-oauth-token")
+# agy >= 1.6 needs this zero-byte marker alongside its OS-store credential.
+_UNIFIED_SESSION_MARKER = "antigravity-unified-session"
+_WINDOWS_CREDENTIAL_TARGETS = ("gemini:antigravity-unified", "gemini:antigravity")
 
 
 def _is_existing_file(path: str | Path) -> bool:
@@ -379,9 +382,37 @@ def resolve_real_token_path() -> Path | None:
     return None
 
 
-def sync_isolated_token(isolated_home: str | Path) -> bool:
-    """Point the isolated home's oauth token at the REAL token, freshly.
+def _link_unified_session_marker(isolated_home: Path) -> None:
+    """Expose agy's non-secret unified-session marker without changing its source."""
+    if os.getenv("ANTIGRAVITY_CONFIG_DIR", "").strip():
+        return
+    with contextlib.suppress(OSError, RuntimeError):  # unavailable home or symlink loop
+        real_marker = Path.home() / ".gemini" / _UNIFIED_SESSION_MARKER
+        if not _is_existing_file(real_marker):
+            return
+        marker = isolated_home / ".gemini" / _UNIFIED_SESSION_MARKER
+        if marker.resolve() == real_marker.resolve():
+            return
+        if marker.is_symlink():
+            marker.unlink()
+        elif marker.exists():
+            return  # keep any existing regular file, including a hardlink or copy
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.symlink(real_marker, marker)
+        except OSError:
+            try:
+                os.link(real_marker, marker)
+            except OSError:
+                # Do not copy through a destination created by a concurrent sync.
+                if not marker.is_symlink() and not marker.exists():
+                    shutil.copy2(real_marker, marker)
 
+
+def sync_isolated_token(isolated_home: str | Path) -> bool:
+    """Refresh isolated-home auth files; return whether the OAuth token was synced.
+
+    The unified-session marker is independent of the legacy OAuth token file.
     Multiple agy processes share one Google account (the user's own `agy`
     sessions, other Hermes providers). Whoever refreshes last wins, and a
     worker spawned against a stale copy dies with "You are not logged into
@@ -389,6 +420,7 @@ def sync_isolated_token(isolated_home: str | Path) -> bool:
     follows the real file automatically, so this only relinks when the link
     went stale or the layout fell back to a hardlink/copy.
     """
+    _link_unified_session_marker(Path(isolated_home))
     real_token = resolve_real_token_path()
     if not real_token or not _is_existing_file(real_token):
         return False
@@ -423,21 +455,32 @@ def sync_isolated_token(isolated_home: str | Path) -> bool:
         return False
 
 
-def _windows_credential_present() -> bool:
-    """True if agy's Windows Credential Manager entry exists.
+def _cmdkey_lists_target(stdout: bytes, target: bytes) -> bool:
+    """Match a listed target, not the localized filter header ending in ``<target>:``."""
+    for line in stdout.lower().splitlines():
+        line = line.rstrip()
+        if line.endswith(target):
+            prefix = line[:-len(target)]
+            if not prefix or prefix.endswith((b" ", b"\t", b"=", b":")):
+                return True
+    return False
 
-    On Windows agy stores its session in the Credential Manager
-    (target ``gemini:antigravity``) instead of an oauth token file. `cmdkey /list`
-    prints only target metadata, never the secret.
+
+def _windows_credential_present() -> bool:
+    """Check agy's unified (1.6+) or legacy Windows Credential Manager entry.
+
+    ``cmdkey /list`` prints only target metadata, never the secret.
     """
-    try:
-        # Bytes, not text: cmdkey prints in the console/OEM code page, so nothing is decoded.
-        out = subprocess.run(["cmdkey", "/list:gemini:antigravity"], capture_output=True, timeout=3, check=False,
-                             **_no_window())
-    except (OSError, subprocess.SubprocessError):  # missing cmdkey, TimeoutExpired
-        return False
-    # Fail closed on a failing cmdkey; the listed target keeps the casing it was stored with.
-    return out.returncode == 0 and b"gemini:antigravity" in (out.stdout or b"").lower()
+    for target in _WINDOWS_CREDENTIAL_TARGETS:
+        try:
+            # cmdkey emits the console/OEM code page, so search the bytes directly.
+            out = subprocess.run(["cmdkey", f"/list:{target}"], capture_output=True, timeout=3, check=False,
+                                 **_no_window())
+        except (OSError, subprocess.SubprocessError):  # missing cmdkey, TimeoutExpired
+            continue
+        if out.returncode == 0 and _cmdkey_lists_target(out.stdout or b"", target.encode("ascii")):
+            return True
+    return False
 
 
 # Ground truth for agy's Linux credential: the reporter's sanitized live dump
@@ -842,7 +885,7 @@ def reap_orphaned_plugin_workers() -> int:
 
 
 def setup_isolated_home(cwd: Path | str) -> tuple[Path, Path]:
-    """Create isolated HOME inside cwd and link authentic oauth token."""
+    """Create isolated HOME inside cwd and expose agy's authentication files."""
     isolated_home = Path(cwd) / "home"
     isolated_gemini_dir = isolated_home / ".gemini" / "antigravity-cli"
     isolated_gemini_dir.mkdir(parents=True, exist_ok=True)
@@ -895,6 +938,7 @@ def setup_isolated_home(cwd: Path | str) -> tuple[Path, Path]:
                     with contextlib.suppress(OSError):
                         shutil.copy2(real_token, isolated_token)
 
+    _link_unified_session_marker(isolated_home)
     _link_macos_keychains(isolated_home)
     return isolated_home, isolated_gemini_dir
 

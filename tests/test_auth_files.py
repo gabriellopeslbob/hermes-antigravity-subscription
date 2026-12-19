@@ -64,6 +64,44 @@ class AuthFileCompatibilityTests(unittest.TestCase):
         patcher_keychains.start()
         self.addCleanup(patcher_keychains.stop)
 
+    def test_isolated_home_exposes_unified_session_marker(self):
+        with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryDirectory() as real_home:
+            real_marker = Path(real_home) / ".gemini" / "antigravity-unified-session"
+            real_marker.parent.mkdir()
+            real_marker.touch()
+            with _scrubbed_env(HOME=real_home):
+                isolated_home, _ = setup_isolated_home(cwd)
+                marker = isolated_home / ".gemini" / real_marker.name
+                self.assertTrue(marker.is_file())
+                self.assertEqual(marker.read_bytes(), b"")
+                setup_isolated_home(cwd)
+                self.assertTrue(marker.is_file())
+
+    def test_isolated_home_does_not_invent_unified_session_marker(self):
+        with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryDirectory() as real_home:
+            with _scrubbed_env(HOME=real_home):
+                isolated_home, _ = setup_isolated_home(cwd)
+                self.assertFalse((isolated_home / ".gemini" / "antigravity-unified-session").exists())
+
+    def test_explicit_config_dir_does_not_import_unified_session_marker(self):
+        with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryDirectory() as real_home:
+            real_marker = Path(real_home) / ".gemini" / "antigravity-unified-session"
+            real_marker.parent.mkdir()
+            real_marker.touch()
+            with _scrubbed_env(HOME=real_home, ANTIGRAVITY_CONFIG_DIR=str(Path(cwd) / "explicit")):
+                isolated_home, _ = setup_isolated_home(cwd)
+                self.assertFalse((isolated_home / ".gemini" / real_marker.name).exists())
+
+    def test_sync_adds_unified_session_marker_without_token_file(self):
+        with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryDirectory() as real_home:
+            real_marker = Path(real_home) / ".gemini" / "antigravity-unified-session"
+            with _scrubbed_env(HOME=real_home), patch("process.resolve_real_token_path", return_value=None):
+                isolated_home, _ = setup_isolated_home(cwd)
+                real_marker.parent.mkdir()
+                real_marker.touch()
+                self.assertFalse(process.sync_isolated_token(isolated_home))
+                self.assertTrue((isolated_home / ".gemini" / real_marker.name).is_file())
+
     def test_legacy_filename_resolves_in_home(self):
         with tempfile.TemporaryDirectory() as tmp:
             token = _write_token(Path(tmp) / ".gemini" / "antigravity-cli" / LEGACY_NAME)
